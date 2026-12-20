@@ -1,0 +1,685 @@
+{
+  "name": "01_Lead_Intake_and_Delivery",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -1344,
+        -208
+      ],
+      "id": "c2fb5519-8719-435f-8474-237be6b34504",
+      "name": "Receive Lead Webhook",
+      "webhookId": "2660b86e-21bf-4e19-a8df-328926fec16a",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "I2qypdZY0jC7fz1m",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "9e7b045f-feb1-417d-b0c3-a1bb8139bf55",
+              "leftValue": "={{ $json.is_valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -976,
+        -224
+      ],
+      "id": "5f130213-2f29-453b-b15f-ce5bfceb84a0",
+      "name": "Is Valid Payload?"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst inputItems = $input.all();\n\nconst clean = (value) => {\n  if (typeof value === 'string') {\n    return value.trim();\n  }\n\n  if (typeof value === 'number' && Number.isFinite(value)) {\n    return String(value).trim();\n  }\n\n  return '';\n};\n\nreturn inputItems.map((item, index) => {\n  const envelope = item.json ?? {};\n  const body = envelope.body;\n\n  // Accept only a JSON object from the Webhook body.\n  // Do not fall back to the full webhook envelope:\n  // it may contain authentication headers or other metadata.\n  const bodyIsObject =\n    body !== null &&\n    typeof body === 'object' &&\n    !Array.isArray(body);\n\n  const payload = bodyIsObject ? body : {};\n  const errors = [];\n\n  if (!bodyIsObject) {\n    errors.push('Request body must be a JSON object');\n  }\n\n  // Read only string or finite numeric values.\n  // Reject objects, arrays and booleans.\n  const readField = (field) => {\n    const value = payload[field];\n\n    if (value === undefined || value === null) {\n      return '';\n    }\n\n    if (\n      typeof value !== 'string' &&\n      !(typeof value === 'number' && Number.isFinite(value))\n    ) {\n      errors.push(`${field} must be a string or number`);\n      return '';\n    }\n\n    return clean(value);\n  };\n\n  const source_key = readField('source_key');\n  const source_event_id = readField('source_event_id');\n  const lead_name = readField('lead_name');\n\n  const raw_phone = readField('lead_phone');\n  const phone_digits = raw_phone.replace(/\\D/g, '');\n\n  // Canonical storage format: digits only.\n  const lead_phone = phone_digits;\n\n  const lead_email = readField('lead_email').toLowerCase();\n  const campaign = readField('campaign');\n\n  // Required fields.\n  if (!source_key) {\n    errors.push('Missing source_key');\n  }\n\n  if (!source_event_id) {\n    errors.push('Missing source_event_id');\n  }\n\n  if (!lead_name) {\n    errors.push('Missing lead_name');\n  }\n\n  // Contact validation.\n  const validPhone =\n    phone_digits.length >= 10 &&\n    phone_digits.length <= 15;\n\n  const validEmail =\n    lead_email !== '' &&\n    /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(lead_email);\n\n  if (raw_phone && !validPhone) {\n    errors.push('Invalid lead_phone (must contain 10-15 digits)');\n  }\n\n  if (lead_email && !validEmail) {\n    errors.push('Invalid lead_email format');\n  }\n\n  if (!raw_phone && !lead_email) {\n    errors.push('Provide at least one valid phone or email');\n  }\n\n  return {\n    json: {\n      is_valid: errors.length === 0,\n      validation_errors: errors.join('; '),\n\n      source_key,\n      source_event_id,\n      lead_name,\n      lead_phone,\n      lead_email,\n      campaign,\n\n      raw_payload: payload\n    },\n    pairedItem: {\n      item: index\n    }\n  };\n});\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1168,
+        -224
+      ],
+      "id": "ed4d100f-8e22-4d22-b1cc-965d4081225a",
+      "name": "Validate & Normalize"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: \"rejected\", errors: $json.validation_errors } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -800,
+        -96
+      ],
+      "id": "f0d26d31-25f5-401a-aad5-38a0fdf80742",
+      "name": "Respond 400 Rejected"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "\nINSERT INTO public.lead_events (\n  source_key,\n  source_event_id,\n  status,\n  lead_name,\n  lead_phone,\n  lead_email,\n  campaign,\n  raw_payload,\n  last_error\n)\nSELECT\n  btrim($1),\n  btrim($2),\n  'rejected',\n  NULLIF(btrim($3), ''),\n  NULLIF(btrim($4), ''),\n  NULLIF(btrim($5), ''),\n  NULLIF(btrim($6), ''),\n  $7::jsonb,\n  NULLIF($8, '')\nWHERE\n  NULLIF(btrim($1), '') IS NOT NULL\n  AND NULLIF(btrim($2), '') IS NOT NULL\nON CONFLICT (source_key, source_event_id) DO NOTHING;\n",
+        "options": {
+          "queryReplacement": "={{ [\n  $json.source_key,\n  $json.source_event_id,\n  $json.lead_name,\n  $json.lead_phone,\n  $json.lead_email,\n  $json.campaign,\n  JSON.stringify($json.raw_payload),\n  $json.validation_errors\n] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        -576,
+        -144
+      ],
+      "id": "38355ad0-ef9a-4592-849d-5d59b6538b93",
+      "name": "Log Rejected Event",
+      "credentials": {
+        "postgres": {
+          "id": "3qEYQaR5ImSClOeT",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "7961296163",
+        "text": "={{ [\n  '⚠️ Lead Rejected (Invalid Payload)',\n  'Source: ' + ($json.source_key || 'missing'),\n  'Event ID: ' + ($json.source_event_id || 'missing'),\n  'Reason: ' + ($json.validation_errors || 'unknown')\n].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -496,
+        48
+      ],
+      "id": "6d0f3831-830a-4853-bbe0-06c45f08a87e",
+      "name": "Telegram: Rejected Alert",
+      "webhookId": "3f4e92cd-f4c1-4650-8a1b-c0fe2d1e5961",
+      "credentials": {
+        "telegramApi": {
+          "id": "SF7FUnYGYBGF0de4",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "\nWITH inserted AS (\n  INSERT INTO public.lead_events (\n    source_key,\n    source_event_id,\n    status,\n    lead_name,\n    lead_phone,\n    lead_email,\n    campaign,\n    raw_payload,\n    processing_started_at\n  )\n  VALUES (\n    btrim($1::text),\n    btrim($2::text),\n    'processing',\n    NULLIF(btrim($3::text), ''),\n    NULLIF(btrim($4::text), ''),\n    NULLIF(btrim($5::text), ''),\n    NULLIF(btrim($6::text), ''),\n    $7::jsonb,\n    now()\n  )\n  ON CONFLICT (source_key, source_event_id) DO NOTHING\n  RETURNING\n    id,\n    event_key,\n    source_key,\n    source_event_id,\n    status,\n    lead_name,\n    lead_phone,\n    lead_email,\n    campaign\n)\n\nSELECT\n  false AS is_duplicate,\n  id,\n  event_key,\n  source_key,\n  source_event_id,\n  status,\n  lead_name,\n  lead_phone,\n  lead_email,\n  campaign\nFROM inserted\n\nUNION ALL\n\nSELECT\n  true AS is_duplicate,\n  NULL::uuid AS id,\n  NULL::text AS event_key,\n  btrim($1::text) AS source_key,\n  btrim($2::text) AS source_event_id,\n  'duplicate_blocked'::text AS status,\n  NULL::text AS lead_name,\n  NULL::text AS lead_phone,\n  NULL::text AS lead_email,\n  NULL::text AS campaign\nWHERE NOT EXISTS (\n  SELECT 1 FROM inserted\n);\n",
+        "options": {
+          "queryReplacement": "={{ [\n  $json.source_key,\n  $json.source_event_id,\n  $json.lead_name,\n  $json.lead_phone,\n  $json.lead_email,\n  $json.campaign,\n  JSON.stringify($json.raw_payload)\n] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        -800,
+        -288
+      ],
+      "id": "7b5c8371-b543-42ec-9c24-aab826e83a5f",
+      "name": "Insert Event Ledger",
+      "credentials": {
+        "postgres": {
+          "id": "3qEYQaR5ImSClOeT",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: \"error\", message: \"Event ledger unavailable. Retry later.\" } }}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -416,
+        -256
+      ],
+      "id": "ea4f3d08-b525-4caa-816e-7c2e38b06639",
+      "name": "Respond 500 Ledger Error"
+    },
+    {
+      "parameters": {
+        "chatId": "7961296163",
+        "text": "={{ [\n  '🚨 CRITICAL: Supabase ledger insert failed.',\n  'Source: ' + ($('Validate & Normalize').item?.json?.source_key || $json.source_key || 'missing'),\n  'Event ID: ' + ($('Validate & Normalize').item?.json?.source_event_id || $json.source_event_id || 'missing'),\n  'Error: ' + ($json.error?.message || $json.message || $json.error || 'Unknown DB error')\n].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -176,
+        -240
+      ],
+      "id": "b1c54a21-d69e-49fc-8295-74bed0ea065f",
+      "name": "Telegram: DB Error Alert",
+      "webhookId": "47fd49dc-60da-4bc5-b77e-eebaf14ef9a1",
+      "credentials": {
+        "telegramApi": {
+          "id": "SF7FUnYGYBGF0de4",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "b26eff37-92a7-4261-9b58-ca0b414a9122",
+              "leftValue": "={{ $json.is_duplicate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -576,
+        -384
+      ],
+      "id": "e2c9c0b7-5b54-4c47-85e5-c5445b9161dc",
+      "name": "Is Duplicate?"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: \"duplicate_blocked\", source_key: $json.source_key, source_event_id: $json.source_event_id } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -368,
+        -512
+      ],
+      "id": "f8f017bb-ee42-4a25-bf28-88a74b928724",
+      "name": "Respond 200 Duplicate"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: \"accepted\", event_id: $json.id, event_key: $json.event_key } }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -192,
+        -384
+      ],
+      "id": "29236525-005c-40f8-8eb2-6c623adb1d83",
+      "name": "Respond 202 Accepted"
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "1hj9BOgJpD7sRJ-cKUxJnCqQuRzZHxhoW8RwpWXkkYbI",
+          "mode": "list",
+          "cachedResultName": "Client_CRM_Demo_Leads",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1hj9BOgJpD7sRJ-cKUxJnCqQuRzZHxhoW8RwpWXkkYbI/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1hj9BOgJpD7sRJ-cKUxJnCqQuRzZHxhoW8RwpWXkkYbI/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "event_key": "={{ $json.event_key }}",
+            "source_key": "={{ $json.source_key }}",
+            "lead_name": "={{ $json.lead_name || '' }}",
+            "lead_phone": "={{ $json.lead_phone || '' }}",
+            "lead_email": "={{ $json.lead_email || '' }}",
+            "campaign": "={{ $json.campaign || '' }}",
+            "delivered_at": "={{ $now.toISO() }}",
+            "delivery_status": "delivered"
+          },
+          "matchingColumns": [
+            "event_key"
+          ],
+          "schema": [
+            {
+              "id": "event_key",
+              "displayName": "event_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "source_key",
+              "displayName": "source_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lead_name",
+              "displayName": "lead_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lead_phone",
+              "displayName": "lead_phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lead_email",
+              "displayName": "lead_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "campaign",
+              "displayName": "campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "delivered_at",
+              "displayName": "delivered_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "delivery_status",
+              "displayName": "delivery_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        96,
+        -336
+      ],
+      "id": "517c0ab1-640d-4dcf-b3eb-75b5b107d052",
+      "name": "Deliver to Google Sheets",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "tSbj7j3wcYhQVADt",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.lead_events\nSET\n  status = 'delivered',\n  delivered_at = now(),\n  processing_started_at = NULL,\n  next_retry_at = NULL,\n  last_error = NULL\nWHERE\n  id = $1::uuid\n  AND status = 'processing'\nRETURNING\n  id,\n  event_key,\n  status,\n  delivered_at;",
+        "options": {
+          "queryReplacement": "={{ [ $('Insert Event Ledger').item.json.id ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        320,
+        -432
+      ],
+      "id": "c32df45f-31f0-42f2-bc62-0a288b0d0921",
+      "name": "Mark Event Delivered",
+      "credentials": {
+        "postgres": {
+          "id": "3qEYQaR5ImSClOeT",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.lead_events\nSET\n  status = CASE\n    WHEN retry_count < max_retries THEN 'retry_wait'\n    ELSE 'needs_attention'\n  END,\n  next_retry_at = CASE\n    WHEN retry_count < max_retries THEN now() + interval '1 minute'\n    ELSE NULL\n  END,\n  processing_started_at = NULL,\n  last_error = NULLIF(left(btrim($2::text), 1000), '')\nWHERE\n  id = $1::uuid\n  AND status = 'processing'\nRETURNING\n  id,\n  event_key,\n  source_key,\n  source_event_id,\n  status,\n  retry_count,\n  max_retries,\n  next_retry_at,\n  last_error;",
+        "options": {
+          "queryReplacement": "={{ [ $json.id || $('Insert Event Ledger').item.json.id, String($json.error?.message || $json.error?.description || $json.description || $json.message || 'Google Sheets delivery failed') ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        320,
+        -240
+      ],
+      "id": "e086261f-4afd-499d-b83c-d03544cfc3da",
+      "name": "Schedule Retry in Ledger",
+      "credentials": {
+        "postgres": {
+          "id": "3qEYQaR5ImSClOeT",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "7961296163",
+        "text": "={{ [\n  '⚠️ Lead Delivery Failed (Queued for Retry)',\n  'Event Key: ' + ($json.event_key || 'unknown'),\n  'Status: ' + ($json.status || 'unknown'),\n  'Retries: ' + ($json.retry_count ?? 0) + '/' + ($json.max_retries ?? 3),\n  'Next Retry: ' + ($json.next_retry_at || 'manual review required'),\n  'Error: ' + ($json.last_error || 'Unknown delivery error')\n].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        768,
+        -464
+      ],
+      "id": "96b31afb-9c78-4500-b1fa-75802984e5e0",
+      "name": "Telegram: Delivery Failed Alert",
+      "webhookId": "587f0c5a-c6f9-4f99-a606-55b6a540cb91",
+      "credentials": {
+        "telegramApi": {
+          "id": "SF7FUnYGYBGF0de4",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "7961296163",
+        "text": "={{ [\n  '🚨 CRITICAL: Supabase status update failed after Sheets delivery step.',\n  'Event ID: ' + ($json.id || $('Insert Event Ledger').first()?.json?.id || 'unknown'),\n  'Event Key: ' + ($json.event_key || $('Insert Event Ledger').first()?.json?.event_key || 'unknown'),\n  'Error: ' + ($json.error?.message || $json.message || 'Unknown Postgres update error')\n].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        704,
+        -224
+      ],
+      "id": "4d1ec47c-aad7-4924-aa8f-ec49ec4841d6",
+      "name": "Telegram: Ledger Update Failed",
+      "webhookId": "fe0b0624-0aac-48a3-96c1-17fc2f241785",
+      "credentials": {
+        "telegramApi": {
+          "id": "SF7FUnYGYBGF0de4",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Receive Lead Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate & Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Normalize": {
+      "main": [
+        [
+          {
+            "node": "Is Valid Payload?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid Payload?": {
+      "main": [
+        [
+          {
+            "node": "Insert Event Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 400 Rejected": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Rejected Alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log Rejected Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram: Rejected Alert": {
+      "main": [
+        []
+      ]
+    },
+    "Insert Event Ledger": {
+      "main": [
+        [
+          {
+            "node": "Is Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 500 Ledger Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 500 Ledger Error": {
+      "main": [
+        [
+          {
+            "node": "Telegram: DB Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 202 Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 202 Accepted": {
+      "main": [
+        [
+          {
+            "node": "Deliver to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deliver to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Mark Event Delivered",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Schedule Retry in Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Retry in Ledger": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Delivery Failed Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram: Ledger Update Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Event Delivered": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Telegram: Ledger Update Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "aa6d4d64-eb58-4844-9bc4-e545d24b0450",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "00063b938d253d0e7e12aeb2a605fb57ebda1f56d87cba9392745a44e5892a97"
+  },
+  "nodeGroups": [],
+  "id": "FOTDFNCbn6XoYcub",
+  "tags": []
+}
