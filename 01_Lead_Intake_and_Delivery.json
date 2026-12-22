@@ -114,7 +114,7 @@
     },
     {
       "parameters": {
-        "chatId": "7961296163",
+        "chatId": "Please enter your Telegram chat ID here",
         "text": "={{ [\n  '⚠️ Lead Rejected (Invalid Payload)',\n  'Source: ' + ($json.source_key || 'missing'),\n  'Event ID: ' + ($json.source_event_id || 'missing'),\n  'Reason: ' + ($json.validation_errors || 'unknown')\n].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
         "additionalFields": {
           "appendAttribution": false,
@@ -180,7 +180,7 @@
     },
     {
       "parameters": {
-        "chatId": "7961296163",
+        "chatId": "Please enter your Telegram chat ID here",
         "text": "={{ [\n  '🚨 CRITICAL: Supabase ledger insert failed.',\n  'Source: ' + ($('Validate & Normalize').item?.json?.source_key || $json.source_key || 'missing'),\n  'Event ID: ' + ($('Validate & Normalize').item?.json?.source_event_id || $json.source_event_id || 'missing'),\n  'Error: ' + ($json.error?.message || $json.message || $json.error || 'Unknown DB error')\n].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
         "additionalFields": {
           "appendAttribution": false,
@@ -449,7 +449,7 @@
     },
     {
       "parameters": {
-        "chatId": "7961296163",
+        "chatId": "Please enter your Telegram chat ID here",
         "text": "={{ [\n  '⚠️ Lead Delivery Failed (Queued for Retry)',\n  'Event Key: ' + ($json.event_key || 'unknown'),\n  'Status: ' + ($json.status || 'unknown'),\n  'Retries: ' + ($json.retry_count ?? 0) + '/' + ($json.max_retries ?? 3),\n  'Next Retry: ' + ($json.next_retry_at || 'manual review required'),\n  'Error: ' + ($json.last_error || 'Unknown delivery error')\n].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
         "additionalFields": {
           "appendAttribution": false,
@@ -474,7 +474,7 @@
     },
     {
       "parameters": {
-        "chatId": "7961296163",
+        "chatId": "Please enter your Telegram chat ID here",
         "text": "={{ [\n  '🚨 CRITICAL: Supabase status update failed after Sheets delivery step.',\n  'Event ID: ' + ($json.id || $('Insert Event Ledger').first()?.json?.id || 'unknown'),\n  'Event Key: ' + ($json.event_key || $('Insert Event Ledger').first()?.json?.event_key || 'unknown'),\n  'Error: ' + ($json.error?.message || $json.message || 'Unknown Postgres update error')\n].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
         "additionalFields": {
           "appendAttribution": false,

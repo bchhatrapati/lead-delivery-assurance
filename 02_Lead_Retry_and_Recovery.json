@@ -1,0 +1,718 @@
+{
+  "name": "02_Lead_Retry_and_Recovery",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -1312,
+        48
+      ],
+      "id": "dde1513e-8b95-4b42-9b08-55ae15f880b2",
+      "name": "Every 1 Minute"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH claimed AS (\n  SELECT id\n  FROM public.lead_events\n  WHERE\n    status = 'retry_wait'\n    AND retry_count < max_retries\n    AND next_retry_at IS NOT NULL\n    AND next_retry_at <= now()\n  ORDER BY next_retry_at ASC, id ASC\n  LIMIT 10\n  FOR UPDATE SKIP LOCKED\n)\nUPDATE public.lead_events e\nSET\n  status = 'processing',\n  retry_count = e.retry_count + 1,\n  processing_started_at = now(),\n  next_retry_at = NULL\nFROM claimed\nWHERE\n  e.id = claimed.id\n  AND e.status = 'retry_wait'\n  AND e.retry_count < e.max_retries\n  AND e.next_retry_at IS NOT NULL\n  AND e.next_retry_at <= now()\nRETURNING\n  e.id,\n  e.event_key,\n  e.source_key,\n  e.source_event_id,\n  e.status,\n  e.retry_count,\n  e.max_retries,\n  e.lead_name,\n  e.lead_phone,\n  e.lead_email,\n  e.campaign;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        -1088,
+        -224
+      ],
+      "id": "d92b3d30-cde7-4e1f-9d3d-97a0bb841155",
+      "name": "Claim Due Retries",
+      "credentials": {
+        "postgres": {
+          "id": "3qEYQaR5ImSClOeT",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "Please enter your Telegram chat ID here",
+        "text": "={{ [   '🚨 CRITICAL: Workflow B failed to claim due retries from Supabase.',   'Error: ' + String($json.error?.message || $json.message || 'Unknown DB error') ].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -816,
+        -80
+      ],
+      "id": "c5d2dc8d-619a-45de-a280-5365d1b9af12",
+      "name": "Telegram: Claim Retries Failed",
+      "webhookId": "a3a10d07-a1b8-4a9c-a209-3e74b29f6cca",
+      "credentials": {
+        "telegramApi": {
+          "id": "SF7FUnYGYBGF0de4",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.lead_events\nSET\n  status = 'delivered',\n  delivered_at = now(),\n  processing_started_at = NULL,\n  next_retry_at = NULL,\n  last_error = NULL\nWHERE\n  id = $1::uuid\n  AND status = 'processing'\nRETURNING\n  id,\n  event_key,\n  status,\n  retry_count,\n  delivered_at;",
+        "options": {
+          "queryReplacement": "={{ [ $('Loop Over Items').first().json.id ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        48,
+        -208
+      ],
+      "id": "8faef7ce-c55b-4298-b41a-2ba7d2fea421",
+      "name": "Mark Retry Delivered",
+      "credentials": {
+        "postgres": {
+          "id": "3qEYQaR5ImSClOeT",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "Please enter your Telegram chat ID here",
+        "text": "={{ [   '✅ Lead Recovered & Delivered',   'Event Key: ' + ($json.event_key || 'unknown'),   'Attempt: Retry #' + ($json.retry_count ?? '?'),   'Delivered At: ' + ($json.delivered_at || 'now') ].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        320,
+        -432
+      ],
+      "id": "55c51786-c126-4491-9546-3a8be7724def",
+      "name": "Telegram: Lead Recovered",
+      "webhookId": "510635bc-0092-4457-803e-242c7e97ac7e",
+      "credentials": {
+        "telegramApi": {
+          "id": "SF7FUnYGYBGF0de4",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "cf5da64e-bbaf-4b3b-8c8f-53dd52b4f308",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "needs_attention",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        320,
+        112
+      ],
+      "id": "faea1390-6e4c-49ea-a0d4-4655acd699e1",
+      "name": "Needs Manual Attention?"
+    },
+    {
+      "parameters": {
+        "chatId": "Please enter your Telegram chat ID here",
+        "text": "={{ [   '🚨 ACTION REQUIRED: Lead Failed All Retries',   'Event Key: ' + ($json.event_key || 'unknown'),   'Source: ' + ($json.source_key || 'unknown'),   'Event ID: ' + ($json.source_event_id || 'unknown'),   'Retries: ' + ($json.retry_count ?? 0) + '/' + ($json.max_retries ?? 3),   'Error: ' + ($json.last_error || 'Unknown delivery error') ].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        528,
+        80
+      ],
+      "id": "872528fa-bf52-4ed9-bf94-0929bf569c89",
+      "name": "Telegram: Needs Attention Alert",
+      "webhookId": "656e9d97-76cd-441d-be58-c9487f58318d",
+      "credentials": {
+        "telegramApi": {
+          "id": "SF7FUnYGYBGF0de4",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "Please enter your Telegram chat ID here",
+        "text": "={{ [\n  '🚨 CRITICAL: Workflow B failed to update Supabase after Sheets retry.',\n  'Event ID: ' + ($json.id || $('Loop Over Items').first()?.json?.id || 'unknown'),\n  'Event Key: ' + ($json.event_key || $('Loop Over Items').first()?.json?.event_key || 'unknown'),\n  'Error: ' + String($json.error?.message || (typeof $json.error === 'string' ? $json.error : '') || $json.message || 'Unknown Postgres update error')\n].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        528,
+        -176
+      ],
+      "id": "3ba0b02e-5971-4b45-b84e-a8231381fefb",
+      "name": "Telegram: Retry Ledger Update Failed",
+      "webhookId": "a39862ba-bb58-4dd2-a52f-c1e3f282a4bb",
+      "credentials": {
+        "telegramApi": {
+          "id": "SF7FUnYGYBGF0de4",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH stuck AS (\n  SELECT id\n  FROM public.lead_events\n  WHERE\n    status = 'processing'\n    AND processing_started_at IS NOT NULL\n    AND processing_started_at <= now() - interval '5 minutes'\n  ORDER BY processing_started_at ASC, id ASC\n  LIMIT 10\n  FOR UPDATE SKIP LOCKED\n)\nUPDATE public.lead_events e\nSET\n  status = CASE\n    WHEN e.retry_count < e.max_retries THEN 'retry_wait'\n    ELSE 'needs_attention'\n  END,\n  next_retry_at = CASE\n    WHEN e.retry_count < e.max_retries THEN now()\n    ELSE NULL\n  END,\n  processing_started_at = NULL,\n  last_error = CASE\n    WHEN e.retry_count < e.max_retries THEN 'Recovered from stuck processing state (>5 min timeout)'\n    ELSE 'Stuck in processing after exhausting all retries (>5 min timeout)'\n  END\nFROM stuck\nWHERE\n  e.id = stuck.id\n  AND e.status = 'processing'\n  AND e.processing_started_at IS NOT NULL\n  AND e.processing_started_at <= now() - interval '5 minutes'\nRETURNING\n  e.id,\n  e.event_key,\n  e.source_key,\n  e.source_event_id,\n  e.status,\n  e.retry_count,\n  e.max_retries,\n  e.next_retry_at,\n  e.last_error;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        -384,
+        576
+      ],
+      "id": "91408112-3e51-40d9-89b4-00a0a566f319",
+      "name": "Recover Stuck Processing",
+      "credentials": {
+        "postgres": {
+          "id": "3qEYQaR5ImSClOeT",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "Please enter your Telegram chat ID here",
+        "text": "={{ [   ($json.status === 'needs_attention'     ? '🚨 ACTION REQUIRED: Stuck Lead Exhausted Retries'     : '🛠️ Stuck Lead Recovered (Re-queued)'),   'Event Key: ' + ($json.event_key || 'unknown'),   'New Status: ' + ($json.status || 'unknown'),   'Retries: ' + ($json.retry_count ?? 0) + '/' + ($json.max_retries ?? 3),   'Reason: ' + ($json.last_error || 'Processing timeout') ].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        208,
+        352
+      ],
+      "id": "669d0449-e41f-43a2-9ab9-1f9e6e27cc85",
+      "name": "Telegram: Stuck Lead Recovered",
+      "webhookId": "8e53279c-413a-42eb-a3b4-87a7e667f16b",
+      "credentials": {
+        "telegramApi": {
+          "id": "SF7FUnYGYBGF0de4",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "Please enter your Telegram chat ID here",
+        "text": "={{ [\n  '🚨 CRITICAL: Workflow B stuck-processing recovery query failed.',\n  'Error: ' + String($json.error?.message || $json.message || 'Unknown DB error')\n].join('\\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        560
+      ],
+      "id": "8ce43aec-57d0-4abb-973b-e3097e2e7e5a",
+      "name": "Telegram: Stuck Recovery Failed",
+      "webhookId": "8e53279c-413a-42eb-a3b4-87a7e667f16b",
+      "credentials": {
+        "telegramApi": {
+          "id": "SF7FUnYGYBGF0de4",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "12d06fbd-83de-4bb1-bb14-879e95404262",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.3,
+      "position": [
+        -160,
+        336
+      ],
+      "id": "a9af27ae-3d7a-4f14-9184-f052b1a4e698",
+      "name": "Has Stuck Leads?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "f3a181a4-b909-4b0f-ab1d-a720b345ca99",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.3,
+      "position": [
+        -864,
+        -400
+      ],
+      "id": "e4aea7e1-9fe3-47d7-b68e-df7b2e6ed1c8",
+      "name": "Has Claimed Leads?"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -576,
+        -416
+      ],
+      "id": "d029e305-0c57-4d5d-98f7-e84fedda3eb6",
+      "name": "Loop Over Items"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.lead_events\nSET\n  status = CASE\n    WHEN retry_count < max_retries THEN 'retry_wait'\n    ELSE 'needs_attention'\n  END,\n  next_retry_at = CASE\n    WHEN retry_count >= max_retries THEN NULL\n    WHEN retry_count = 1 THEN now() + interval '2 minutes'\n    WHEN retry_count = 2 THEN now() + interval '5 minutes'\n    ELSE now() + interval '10 minutes'\n  END,\n  processing_started_at = NULL,\n  last_error = NULLIF(left(btrim($2::text), 1000), '')\nWHERE\n  id = $1::uuid\n  AND status = 'processing'\nRETURNING\n  id,\n  event_key,\n  source_key,\n  source_event_id,\n  status,\n  retry_count,\n  max_retries,\n  next_retry_at,\n  last_error;",
+        "options": {
+          "queryReplacement": "={{ [ $json.id || $('Loop Over Items').first().json.id, String($json.error?.message || $json.error?.description || (typeof $json.error === 'string' ? $json.error : '') || $json.description || $json.message || 'Google Sheets retry failed') ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        48,
+        32
+      ],
+      "id": "56e8948f-14b6-42c8-9458-f93ab33b5961",
+      "name": "Handle Retry Failure",
+      "credentials": {
+        "postgres": {
+          "id": "3qEYQaR5ImSClOeT",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "1hj9BOgJpD7sRJ-cKUxJnCqQuRzZHxhoW8RwpWXkkYbI",
+          "mode": "list",
+          "cachedResultName": "Client_CRM_Demo_Leads",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1hj9BOgJpD7sRJ-cKUxJnCqQuRzZHxhoW8RwpWXkkYbI/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1hj9BOgJpD7sRJ-cKUxJnCqQuRzZHxhoW8RwpWXkkYbI/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "event_key": "={{ $json.event_key }}",
+            "source_key": "={{ $json.source_key }}",
+            "lead_name": "={{ $json.lead_name || '' }}",
+            "lead_phone": "={{ $json.lead_phone || '' }}",
+            "lead_email": "={{ $json.lead_email || '' }}",
+            "campaign": "={{ $json.campaign || '' }}",
+            "delivered_at": "={{ $now.toISO() }}",
+            "delivery_status": "delivered"
+          },
+          "matchingColumns": [
+            "event_key"
+          ],
+          "schema": [
+            {
+              "id": "event_key",
+              "displayName": "event_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "source_key",
+              "displayName": "source_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lead_name",
+              "displayName": "lead_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lead_phone",
+              "displayName": "lead_phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lead_email",
+              "displayName": "lead_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "campaign",
+              "displayName": "campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "delivered_at",
+              "displayName": "delivered_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "delivery_status",
+              "displayName": "delivery_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -256,
+        -192
+      ],
+      "id": "8602f3dd-fed2-4604-8c08-7a5886d2bc54",
+      "name": "Retry Google Sheets Delivery",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "tSbj7j3wcYhQVADt",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Every 1 Minute": {
+      "main": [
+        [
+          {
+            "node": "Claim Due Retries",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Recover Stuck Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Due Retries": {
+      "main": [
+        [
+          {
+            "node": "Has Claimed Leads?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram: Claim Retries Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Retry Delivered": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Lead Recovered",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram: Retry Ledger Update Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Manual Attention?": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Needs Attention Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recover Stuck Processing": {
+      "main": [
+        [
+          {
+            "node": "Has Stuck Leads?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram: Stuck Recovery Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Stuck Leads?": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Stuck Lead Recovered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Claimed Leads?": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Retry Google Sheets Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram: Lead Recovered": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram: Needs Attention Alert": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram: Retry Ledger Update Failed": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Retry Failure": {
+      "main": [
+        [
+          {
+            "node": "Needs Manual Attention?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram: Retry Ledger Update Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry Google Sheets Delivery": {
+      "main": [
+        [
+          {
+            "node": "Mark Retry Delivered",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle Retry Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "426f6d37-4590-42f2-824b-c0420ec63810",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "00063b938d253d0e7e12aeb2a605fb57ebda1f56d87cba9392745a44e5892a97"
+  },
+  "nodeGroups": [],
+  "id": "FoaE9Ss9EUzbOg2t",
+  "tags": []
+}
